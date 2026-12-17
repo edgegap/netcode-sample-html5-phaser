@@ -81,4 +81,5 @@ jobs:
         run: echo "Pushed registry.edgegap.com/${{ steps.reg.outputs.project }}/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Delete the short-lived credentials
         if: always() && steps.reg.outputs.id != ''
-        run: curl -fsS -X DELETE -H "Authorization: $EDGEGAP_API_TOKEN" https://api.edgegap.com/v3/container-registry/short-lived-credentials/${{ steps.reg.outputs.id }}
+        run: |
+          curl -fsS -X DELETE -H "Authorization: $EDGEGAP_API_TOKEN" https://api.edgegap.com/v3/container-registry/short-lived-credentials/${{ steps.reg.outputs.id }}
