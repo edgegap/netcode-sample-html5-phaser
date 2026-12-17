@@ -3,8 +3,8 @@
 # the Edgegap app version name. Point the app version at the new tag to ship it.
 #
 # Repository settings (pushing is skipped until they exist, so forks only run the test):
-#   secrets   EDGEGAP_REGISTRY_USERNAME, EDGEGAP_REGISTRY_TOKEN  (Edgegap dashboard > Container Registry)
-#   variables EDGEGAP_REGISTRY_PROJECT                           (the <project> in registry.edgegap.com/<project>/...)
+#   secrets   EDGEGAP_API_TOKEN   (the value starts with "token "; dashboard: User Settings > Tokens)
+# The job asks the API for the registry project and a short-lived push credential, and deletes it after the push.
 name: Server image
 
 on:
@@ -20,6 +20,7 @@ permissions:
 
 env:
   IMAGE: splat-arena
+  EDGEGAP_API_TOKEN: ${{ secrets.EDGEGAP_API_TOKEN }}
 
 jobs:
   build:
@@ -41,20 +42,32 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
       - name: Build only (no registry configured, or a pull request)
-        if: github.event_name == 'pull_request' || vars.EDGEGAP_REGISTRY_PROJECT == ''
+        if: github.event_name == 'pull_request' || env.EDGEGAP_API_TOKEN == ''
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: false
 
-      - if: github.event_name != 'pull_request' && vars.EDGEGAP_REGISTRY_PROJECT != ''
+      - name: Short-lived registry credentials
+        id: reg
+        if: github.event_name != 'pull_request' && env.EDGEGAP_API_TOKEN != ''
+        run: |
+          H="Authorization: $EDGEGAP_API_TOKEN"; API=https://api.edgegap.com
+          project=$(curl -fsS -X POST -H "$H" $API/v3/container-registry | jq -r .project)
+          cred=$(curl -fsS -X POST -H "$H" -H 'Content-Type: application/json' -d '{"label":"github-actions"}' $API/v3/container-registry/short-lived-credentials)
+          echo "::add-mask::$(echo "$cred" | jq -r .secret)"
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+          echo "id=$(echo "$cred" | jq -r .id)" >> "$GITHUB_OUTPUT"
+          echo "username=$(echo "$cred" | jq -r .username)" >> "$GITHUB_OUTPUT"
+          echo "secret=$(echo "$cred" | jq -r .secret)" >> "$GITHUB_OUTPUT"
+      - if: github.event_name != 'pull_request' && env.EDGEGAP_API_TOKEN != ''
         uses: docker/login-action@v3
         with:
           registry: registry.edgegap.com
-          username: ${{ secrets.EDGEGAP_REGISTRY_USERNAME }}
-          password: ${{ secrets.EDGEGAP_REGISTRY_TOKEN }}
-      - if: github.event_name != 'pull_request' && vars.EDGEGAP_REGISTRY_PROJECT != ''
+          username: ${{ steps.reg.outputs.username }}
+          password: ${{ steps.reg.outputs.secret }}
+      - if: github.event_name != 'pull_request' && env.EDGEGAP_API_TOKEN != ''
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -63,6 +76,9 @@ jobs:
           # A plain image manifest: with the default attestations Edgegap failed to pull the image.
           provenance: false
           sbom: false
-          tags: registry.edgegap.com/${{ vars.EDGEGAP_REGISTRY_PROJECT }}/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
-      - if: github.event_name != 'pull_request' && vars.EDGEGAP_REGISTRY_PROJECT != ''
-        run: echo "Pushed registry.edgegap.com/${{ vars.EDGEGAP_REGISTRY_PROJECT }}/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          tags: registry.edgegap.com/${{ steps.reg.outputs.project }}/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+      - if: github.event_name != 'pull_request' && env.EDGEGAP_API_TOKEN != ''
+        run: echo "Pushed registry.edgegap.com/${{ steps.reg.outputs.project }}/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Delete the short-lived credentials
+        if: always() && steps.reg.outputs.id != ''
+        run: curl -fsS -X DELETE -H "Authorization: $EDGEGAP_API_TOKEN" https://api.edgegap.com/v3/container-registry/short-lived-credentials/${{ steps.reg.outputs.id }}
